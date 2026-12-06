@@ -130,7 +130,7 @@ LangString TestTrustFailed ${LANG_ENGLISH} "Windows does not trust the Sekai Sou
 LangString TestTrustFailed ${LANG_RUSSIAN} "Windows не доверяет сертификату Sekai Soundbar Test. Установка остановлена."
 
 Function CheckTestCertificate
-    nsExec::Exec /TIMEOUT=15000 '$\"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe$\" -NoLogo -NoProfile -NonInteractive -Command $\"if (Test-Path -LiteralPath Cert:\LocalMachine\TrustedPeople\${TEST_CERT_THUMBPRINT}) { exit 0 }; exit 1$\"'
+    nsExec::Exec /TIMEOUT=15000 '"$WINDIR\Sysnative\certutil.exe" -store TrustedPeople ${TEST_CERT_THUMBPRINT}'
     Pop $0
 FunctionEnd
 

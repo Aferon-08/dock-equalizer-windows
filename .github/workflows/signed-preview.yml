@@ -135,7 +135,7 @@ jobs:
           compression-level: 0
   verify-migration:
     needs: signed-preview
-    runs-on: windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -148,9 +148,13 @@ jobs:
       - name: Test installation and the upgrade from the previous publisher
         shell: pwsh
         run: |
+          trap {
+              Write-Output "::error title=Windows 11 installer verification::$($_.Exception.Message)"
+              exit 1
+          }
           function Invoke-Checked([string] $Program, [string] $Arguments) {
               $process = Start-Process -FilePath $Program -ArgumentList $Arguments -Wait -PassThru
-              if ($process.ExitCode -ne 0) { throw "$Program exited with code $($process.ExitCode)." }
+              if ($process.ExitCode -ne 0) { throw "$Program $Arguments exited with code $($process.ExitCode)." }
           }
           $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
           Invoke-Checked $setup '/SekaiTrustTestPublisher'
