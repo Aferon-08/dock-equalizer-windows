@@ -14,12 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3fb6337af26ee449fdc2d26e8c1d9466986d1c24
+          ref: 40e5e2e758574e3b1612f6b4b95870f27c7dde57
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: '47651960795'
+          run-id: '47654135329'
           name: SekaiSoundbar-v1.4.1-preview.1-signed
           path: candidate
       - name: Rebuild the installer wrapper around the previously tested runtime and signed MSIX
@@ -42,46 +42,6 @@ jobs:
           $plugins = Join-Path $extract '$PLUGINSDIR'
           $certificate = Join-Path $plugins 'SekaiSoundbar-Test-Publisher.cer'
           $msix = Join-Path $plugins 'notification-identity.msix'
-          $script = (Get-Content -LiteralPath 'windows/installer.nsi' -Raw).Replace("`r`n", "`n")
-          $script = $script.Replace('SetCompressor /SOLID lzma', 'SetCompressor zlib')
-          $script = $script.Replace("`nfailed:`n", @'
-
-          failed:
-              FileOpen $8 "$TEMP\sekai-setup-diagnostic.txt" a
-              FileSeek $8 0 END
-              FileWrite $8 "Failed: $FileOperation / $FileError; reuse=$RuntimeReused; current=$RuntimeFolder; prior=$PreviousFolder$\r$\n"
-              FileClose $8
-
-          '@)
-          $script = $script.Replace('nsExec::Exec /TIMEOUT=90000', 'nsExec::ExecToStack /TIMEOUT=90000')
-          $script = $script.Replace("    Pop `$0`n    SetOutPath `"`$INSTDIR`"", @'
-              Pop $0
-              Pop $1
-              FileOpen $8 "$TEMP\sekai-setup-diagnostic.txt" a
-              FileSeek $8 0 END
-              FileWrite $8 "Runtime verification: $0; output: $1$\r$\n"
-              FileClose $8
-              SetOutPath "$INSTDIR"
-          '@)
-          Set-Content -LiteralPath 'windows/installer.nsi' -Value $script -Encoding utf8NoBOM
-          @'
-          $ErrorActionPreference = 'Stop'
-          try {
-              $manifest = [IO.File]::ReadAllLines($env:SEKAI_RUNTIME_MANIFEST)
-              if (!$manifest.Count) { throw 'Empty manifest.' }
-              foreach ($line in $manifest) {
-                  if ($line -notmatch '\A([a-fA-F0-9]{64})  (.+)\z') { throw "Invalid manifest line: $line" }
-                  $expected = $Matches[1]
-                  $path = Join-Path $env:SEKAI_RUNTIME_DIR $Matches[2]
-                  $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-                  if ($actual -ne $expected) { throw "Hash mismatch for $path. Expected $expected, got $actual." }
-              }
-              exit 0
-          } catch {
-              Write-Output $_.Exception.Message
-              exit 1
-          }
-          '@ | Set-Content 'windows/VerifyRuntime.ps1' -Encoding utf8NoBOM
           python windows/package.py --stage (Join-Path $extract 'staging') --out dist --makensis $nsis --notification-package $msix --test-certificate $certificate
           if ($LASTEXITCODE -ne 0) { throw "Rebuild the patched setup wrapper: exit $LASTEXITCODE" }
       - name: Test Windows setup with and without the certificate
@@ -91,31 +51,27 @@ jobs:
           $installed = Join-Path $env:LOCALAPPDATA 'Programs\SekaiSoundbar'
           $start = Get-Date
           try {
-              function Invoke-Setup([string] $Label, [string] $Arguments = '/S') {
-                  $child = Start-Process $setup -ArgumentList $Arguments -Wait -PassThru
+              function Invoke-Setup([string] $Label, [string] $Program = $setup, [string] $Arguments = '/S') {
+                  $child = Start-Process $Program -ArgumentList $Arguments -Wait -PassThru
                   if ($child.ExitCode -ne 0) { throw "$Label exited with code $($child.ExitCode)." }
                   Write-Output "::notice title=Installer test::$Label passed"
               }
               $untrusted = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
               if ($untrusted.ExitCode -ne 4) { throw "The silent installer must reject an untrusted publisher, but returned $($untrusted.ExitCode)." }
-              Invoke-Setup 'Import the embedded publisher' '/SekaiTrustTestPublisher'
+              Invoke-Setup 'Import the embedded publisher' -Arguments '/SekaiTrustTestPublisher'
               if (!(Test-Path -LiteralPath 'Cert:\LocalMachine\TrustedPeople\562996CD3FB2C1DE7597B2D751D33C93F87F5497')) {
                   throw 'The embedded publisher is absent from Local Machine Trusted People.'
               }
               $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
               $app = Join-Path $installed 'app'
+              $program = Join-Path $app 'SekaiSoundbar.exe'
               New-Item -Path $app -ItemType Directory -Force | Out-Null
               Invoke-Setup 'Fresh installation over an empty runtime directory'
+              Invoke-Setup 'Application notification identity' $program '--check-notification-identity'
               $marker = Join-Path $app 'reuse-marker.txt'
               Set-Content $marker 'Runtime directory reused'
-              $locked = [IO.File]::Open((Join-Path $app 'SekaiSoundbar.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+              $locked = [IO.File]::Open($program, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
               try {
-                  $env:SEKAI_RUNTIME_SCRIPT = (Resolve-Path 'windows/VerifyRuntime.ps1').Path
-                  $env:SEKAI_RUNTIME_MANIFEST = Join-Path $app 'SHA256SUMS'
-                  $env:SEKAI_RUNTIME_DIR = $app
-                  $native = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                  $verification = (& $native -NoLogo -NoProfile -NonInteractive -Command '& ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SEKAI_RUNTIME_SCRIPT)))') -join ' '
-                  Write-Output "::notice title=Direct runtime verification::Exit $LASTEXITCODE. $verification"
                   Invoke-Setup 'Reinstall while the existing executable is locked'
               } finally {
                   $locked.Dispose()
@@ -127,15 +83,25 @@ jobs:
               Move-Item $app (Join-Path $installed 'previous')
               New-Item -Path $app -ItemType Directory | Out-Null
               Invoke-Setup 'Recover from an interrupted installation'
+              Invoke-Setup 'Remove the verified setup' (Join-Path $installed 'Uninstall.exe')
           } catch {
               $events = Get-WinEvent -FilterHashtable @{
                   LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
                   StartTime = $start
                   Level = 2
               } -MaxEvents 3 -ErrorAction SilentlyContinue
-              $diagnostic = Join-Path $env:TEMP 'sekai-setup-diagnostic.txt'
-              $message = (@($_.Exception.Message) + @(Get-Content $diagnostic -ErrorAction SilentlyContinue) + @($events | ForEach-Object Message)) -join "`n"
+              $message = (@($_.Exception.Message) + @($events | ForEach-Object Message)) -join "`n"
               $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
               Write-Output "::error title=Installer certificate and clean installation::$message"
               exit 1
           }
+      - name: Test the upgrade from the previous publisher
+        shell: powershell
+        run: |
+          trap {
+              $message = "$($_.Exception.Message)`n$($_.ScriptStackTrace)".Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Migration from 1.4.0::$message"
+              exit 1
+          }
+          ./windows/tests/PreviewMigrationTest.ps1 -Setup dist/SekaiSoundbar-Windows11-x64-Setup.exe -PreviousSetup SekaiSoundbar-Windows11-x64-Setup.exe
+          Write-Output '::notice title=Migration from 1.4.0::Upgrade and notification identity verified.'
