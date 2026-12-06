@@ -72,10 +72,8 @@ bool desktopSurface(HWND window, HWND shell)
     return process == shellProcess && FindWindowExW(window, nullptr, L"SHELLDLL_DefView", nullptr);
 }
 
-bool applicationWindow(HWND window, HWND foreground, bool shellProcess)
+bool applicationWindow(HWND window, std::wstring_view type, HWND foreground, bool shellProcess)
 {
-    wchar_t name[128]{};
-    const std::wstring_view type(name, size_t(GetClassNameW(window, name, 128)));
     if (type == L"Progman" || type == L"WorkerW" || type == L"SHELLDLL_DefView"
             || type == L"Shell_TrayWnd" || type == L"Shell_SecondaryTrayWnd"
             || type == L"Windows.UI.Composition.DesktopWindowContentBridge"
@@ -141,10 +139,8 @@ struct DesktopWindows
     bool bottomTaskbarVisible = false;
 };
 
-bool collectTaskbar(HWND window, DesktopWindows &state)
+bool collectTaskbar(HWND window, std::wstring_view type, DesktopWindows &state)
 {
-    wchar_t name[32]{};
-    const std::wstring_view type(name, size_t(GetClassNameW(window, name, 32)));
     if (type != L"Shell_TrayWnd" && type != L"Shell_SecondaryTrayWnd")
         return false;
     if (MonitorFromWindow(window, MONITOR_DEFAULTTONULL) != state.monitor)
@@ -180,16 +176,24 @@ BOOL CALLBACK scanDesktopWindow(HWND window, LPARAM data)
     }
     if (!visibleWindow(window))
         return TRUE;
-    if (desktopSurface(window, state.shell)) {
+
+    wchar_t name[128]{};
+    const std::wstring_view type(name, size_t(GetClassNameW(window, name, 128)));
+    const bool wacosDesktop = type == L"SequoiaMesa";
+    // WacOS has one desktop window per monitor and may register the primary
+    // one as the system shell. Only the local surface bounds this z-order scan.
+    if (wacosDesktop && MonitorFromWindow(window, MONITOR_DEFAULTTONULL) != state.monitor)
+        return TRUE;
+    if (wacosDesktop || desktopSurface(window, state.shell)) {
         state.needsRestack |= !state.passedPanel;
         return FALSE;
     }
     DWORD process = 0;
     GetWindowThreadProcessId(window, &process);
-    if (process == state.shellProcess && collectTaskbar(window, state))
+    if (process == state.shellProcess && collectTaskbar(window, type, state))
         return TRUE;
     if (process == GetCurrentProcessId() || window == GetDesktopWindow()
-            || !applicationWindow(window, state.foreground, process == state.shellProcess))
+            || !applicationWindow(window, type, state.foreground, process == state.shellProcess))
         return TRUE;
 
     if (!(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
