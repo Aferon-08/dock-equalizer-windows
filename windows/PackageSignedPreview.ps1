@@ -82,7 +82,7 @@ try {
 
     $installer = Join-Path $OutputDirectory 'SekaiSoundbar-Windows11-x64-Setup.exe'
     Invoke-Checked $signTool ($signArguments + $installer)
-    $updateTest = Join-Path $BuildDirectory 'windows\Release\soundbar_update_test.exe'
+    $updateTest = (Resolve-Path -LiteralPath (Join-Path $BuildDirectory 'windows\Release\soundbar_update_test.exe')).Path
     Invoke-Checked $updateTest @($installer)
     Get-FileHash -LiteralPath $installer -Algorithm SHA256
 } finally {
