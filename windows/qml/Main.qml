@@ -1046,6 +1046,18 @@ Window {
         }
     }
 
+    FrameAnimation {
+        running: window.smokeMode && window.smokePhase === 40 && !window.smokeSawCallUnfold
+        onTriggered: {
+            if (callLayer.expandProgress > 0.28 && callLayer.expandProgress < 0.8
+                    && callLayer.participantTravel - callLayer.controlTravel > 0.16
+                    && Math.abs(callLayer.identityBounds.x - window.smokeCallHome.x) < 55
+                    && window.visible && wings.playerHousing.height > 80) {
+                window.smokeSawCallUnfold = true
+            }
+        }
+    }
+
     function beginNotificationOverlaySmoke() {
         smokeStarted = Date.now()
         smokePhase = 60
@@ -1638,19 +1650,16 @@ Window {
                 window.smokePhase = 40
                 window.smokeStarted = Date.now()
             } else if (window.smokePhase === 40) {
-                if (callLayer.expandProgress > 0.28 && callLayer.expandProgress < 0.8
-                        && callLayer.participantTravel - callLayer.controlTravel > 0.16
-                        && Math.abs(callLayer.identityBounds.x - window.smokeCallHome.x) < 55
-                        && window.visible && wings.playerHousing.height > 80) {
-                    window.smokeSawCallUnfold = true
-                }
                 if (window.discordPreview.seconds === 0 || callLayer.expandProgress < 1)
                     return
                 const call = window.discordPreview
                 if (!window.smokeSawCallUnfold || !callLayer.expanded || call.participants.length !== 4
                         || noticeLayer.miniBounds.width > 0
                         || Math.abs(wings.playerHousing.height - callLayer.expandedHeight) > 1) {
-                    window.failSmoke("the call did not unfold its participants and controls from the incoming card")
+                    window.failSmoke("the call did not unfold its participants and controls from the incoming card"
+                        + " (observed unfold: " + window.smokeSawCallUnfold + ", expanded: " + callLayer.expanded
+                        + ", participants: " + call.participants.length + ", mini width: " + noticeLayer.miniBounds.width
+                        + ", housing: " + wings.playerHousing.height + " / " + callLayer.expandedHeight + ")")
                     return
                 }
                 call.toggleMute()
