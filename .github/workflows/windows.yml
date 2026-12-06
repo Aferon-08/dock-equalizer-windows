@@ -1,9 +1,7 @@
-name: Windows x64
+name: Build Sekai Soundbar 1.4.1 Preview
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+    branches: [build/v1.4.1-preview]
 
 permissions:
   contents: read
@@ -16,6 +14,9 @@ jobs:
       QT_VERSION: '6.8.2'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 9ace1abd891fbbef97d21e7a6c6320d2588084e4
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
