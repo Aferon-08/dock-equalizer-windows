@@ -35,9 +35,18 @@ jobs:
           $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           Write-Output "::notice title=Test runner::$($os.Caption), build $($os.BuildNumber), elevated=$isAdmin"
           $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
+          $certificate = (Get-AuthenticodeSignature -FilePath $setup).SignerCertificate
+          if (!$certificate -or $certificate.Thumbprint -ne '562996CD3FB2C1DE7597B2D751D33C93F87F5497') {
+              Write-Output '::error title=Installer publisher::The setup signer does not match the approved certificate.'
+              exit 1
+          }
           $trust = Start-Process -FilePath $setup -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
           if ($trust.ExitCode -ne 0) {
               Write-Output "::error title=New publisher trust::The certificate import exited with code $($trust.ExitCode)."
+              exit 1
+          }
+          if (!(Test-Path -LiteralPath ('Cert:\LocalMachine\TrustedPeople\' + $certificate.Thumbprint))) {
+              Write-Output '::error title=New publisher trust::The installer helper exited successfully but its signer is absent from Local Machine Trusted People.'
               exit 1
           }
       - name: Test clean installation and reinstall
