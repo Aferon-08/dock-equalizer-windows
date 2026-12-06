@@ -1047,13 +1047,57 @@ Window {
     }
 
     FrameAnimation {
-        running: window.smokeMode && window.smokePhase === 40 && !window.smokeSawCallUnfold
+        // The smoke timer advances phases. Record short-lived call poses on rendered frames.
+        running: window.smokeMode && window.smokePhase >= 37 && window.smokePhase <= 46
         onTriggered: {
-            if (callLayer.expandProgress > 0.28 && callLayer.expandProgress < 0.8
-                    && callLayer.participantTravel - callLayer.controlTravel > 0.16
-                    && Math.abs(callLayer.identityBounds.x - window.smokeCallHome.x) < 55
-                    && window.visible && wings.playerHousing.height > 80) {
-                window.smokeSawCallUnfold = true
+            switch (window.smokePhase) {
+            case 37:
+                if (callLayer.retiring && callLayer.lifetime < 0.9 && callLayer.lifetime > 0.3
+                        && callLayer.housingMix > 0 && window.visible) {
+                    window.smokeSawCallExit = true
+                }
+                break
+            case 40:
+                if (callLayer.expandProgress > 0.28 && callLayer.expandProgress < 0.8
+                        && callLayer.participantTravel - callLayer.controlTravel > 0.16
+                        && Math.abs(callLayer.identityBounds.x - window.smokeCallHome.x) < 55
+                        && window.visible && wings.playerHousing.height > 80) {
+                    window.smokeSawCallUnfold = true
+                }
+                break
+            case 42:
+                if (callLayer.expandProgress > 0.3 && callLayer.expandProgress < 0.95
+                        && noticeLayer.miniCenter.x > callLayer.artworkCenter.x + 30
+                        && noticeLayer.neckBounds.width > 0 && noticeLayer.miniBounds.width > 24
+                        && wings.fusion > 0 && wings.fusion < 1) {
+                    window.smokeSawCallMusicPeel = true
+                }
+                break
+            case 43: {
+                const voice = callLayer.sideBounds
+                if (callLayer.split > 0.24 && callLayer.split < 0.87 && voice.width > 20
+                        && callLayer.identityBounds.x < window.smokeCallHome.x - 28) {
+                    window.smokeSawCallSlide = true
+                }
+                if (callLayer.sideNeck.width > 0 && voice.x + voice.width > noticeLayer.bodyBounds.x - 12)
+                    window.smokeSawCallNeck = true
+                break
+            }
+            case 45:
+                if (callLayer.retiring && callLayer.lifetime < 0.8 && callLayer.lifetime > 0.2
+                        && callLayer.controlTravel < 1 && window.visible && wings.lyricsCover < 1) {
+                    window.smokeSawCallExit = true
+                }
+                break
+            case 46: {
+                const music = noticeLayer.miniBounds
+                const body = wings.playerHousing
+                if (callLayer.expandProgress > 0.15 && callLayer.expandProgress < 0.75 && music.width > 0
+                        && music.x < body.x + body.width - 15) {
+                    window.smokeSawCallMusicReturn = true
+                }
+                break
+            }
             }
         }
     }
@@ -1620,10 +1664,6 @@ Window {
                 window.smokePhase = 37
                 window.smokeStarted = Date.now()
             } else if (window.smokePhase === 37) {
-                if (callLayer.retiring && callLayer.lifetime < 0.9 && callLayer.lifetime > 0.3
-                        && callLayer.housingMix > 0 && window.visible) {
-                    window.smokeSawCallExit = true
-                }
                 if (!callLayer.presenting) {
                     if (!window.smokeSawCallExit || !noticeLayer.active || window.discordPreview.active) {
                         window.failSmoke("declining did not animate out and restore the queued notification")
@@ -1699,18 +1739,15 @@ Window {
             } else if (window.smokePhase === 42) {
                 const body = wings.playerHousing
                 const music = noticeLayer.miniBounds
-                if (callLayer.expandProgress > 0.3 && callLayer.expandProgress < 0.95
-                        && noticeLayer.miniCenter.x > callLayer.artworkCenter.x + 30
-                        && noticeLayer.neckBounds.width > 0 && music.width > 24
-                        && wings.fusion > 0 && wings.fusion < 1) {
-                    window.smokeSawCallMusicPeel = true
-                }
                 if (callLayer.expandProgress < 1 || wings.fusion < 1)
                     return
                 if (!window.smokeSawCallMusicPeel || wings.phase > 0.01 || window.leftRegion.width > 0
                         || window.rightRegion.width > 0 || Math.abs(music.width - noticeLayer.miniDiameter) > 1
                         || music.x <= body.x + body.width || window.miniPlayerRegion.width <= 0) {
-                    window.failSmoke("expanding the call did not absorb the wings and peel out the music control")
+                    window.failSmoke("expanding the call did not absorb the wings and peel out the music control"
+                        + " (observed peel: " + window.smokeSawCallMusicPeel + ", wings: " + wings.phase
+                        + ", left and right: " + window.leftRegion.width + ", " + window.rightRegion.width
+                        + ", music: " + music + ", player: " + body + ")")
                     return
                 }
                 window.smokeCallHome = callLayer.identityBounds
@@ -1727,12 +1764,6 @@ Window {
                     window.failSmoke("the housing retracted instead of splitting in place for the notification")
                     return
                 }
-                if (callLayer.split > 0.24 && callLayer.split < 0.87 && voice.width > 20
-                        && callLayer.identityBounds.x < window.smokeCallHome.x - 28) {
-                    window.smokeSawCallSlide = true
-                }
-                if (callLayer.sideNeck.width > 0 && voice.x + voice.width > body.x - 12)
-                    window.smokeSawCallNeck = true
                 if (noticeLayer.splitProgress !== 1 || noticeLayer.reveal !== 1 || noticeLayer.detailProgress !== 1)
                     return
                 if (!window.smokeSawCallSlide || !window.smokeSawCallNeck
@@ -1760,11 +1791,6 @@ Window {
                 window.smokeStarted = Date.now()
             } else if (window.smokePhase === 46) {
                 const music = noticeLayer.miniBounds
-                const body = wings.playerHousing
-                if (callLayer.expandProgress > 0.15 && callLayer.expandProgress < 0.75 && music.width > 0
-                        && music.x < body.x + body.width - 15) {
-                    window.smokeSawCallMusicReturn = true
-                }
                 if (callLayer.expandProgress > 0 || wings.phase < 0.85)
                     return
                 if (!window.smokeSawCallMusicReturn || music.width > 0 || callLayer.inlineMusicAmount < 0.99
@@ -1781,10 +1807,6 @@ Window {
                 window.smokePhase = 45
                 window.smokeStarted = Date.now()
             } else if (window.smokePhase === 45) {
-                if (callLayer.retiring && callLayer.lifetime < 0.8 && callLayer.lifetime > 0.2
-                        && callLayer.controlTravel < 1 && window.visible && wings.lyricsCover < 1) {
-                    window.smokeSawCallExit = true
-                }
                 if (callLayer.presenting)
                     return
                 if (!window.smokeSawCallExit || window.discordPreview.active || !window.playbackActive || wings.lyricsCover > 0) {

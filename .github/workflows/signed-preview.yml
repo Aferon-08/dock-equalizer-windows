@@ -85,19 +85,6 @@ jobs:
           Invoke-CMake 'Configure' @('--preset', 'windows-msvc-x64', "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON", '-DSOUNDBAR_NOTIFICATION_PUBLISHER=CN=Sekai Soundbar Test')
           Invoke-CMake 'Compile' @('--build', '--preset', 'windows-msvc-x64', '--parallel')
           Invoke-CMake 'Stage' @('--install', 'out/build/windows-msvc-x64', '--config', 'Release')
-      - name: Run Windows tests
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $log = Join-Path $env:RUNNER_TEMP 'ctest.log'
-          ctest --preset windows-msvc-x64 --parallel 4 --repeat until-pass:2 2>&1 | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-              $lines = Select-String -Path $log -Pattern 'FAIL|did not|could not|error|timeout' | Select-Object -Last 25 -ExpandProperty Line
-              $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Output "::error title=Windows tests::$message"
-              exit $code
-          }
       - name: Prepare installer tools
         shell: pwsh
         run: |
@@ -116,7 +103,25 @@ jobs:
         run: |
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           $notices = Join-Path $env:RUNNER_TEMP 'qt-sources'
-          ./windows/PackageSignedPreview.ps1 -BuildDirectory out/build/windows-msvc-x64 -StageDirectory out/stage/windows-msvc-x64 -OutputDirectory dist -QtArchives $notices -MakeNsis $compiler -PublisherPublicKeySha256 $env:PUBLISHER_PUBLIC_KEY_SHA256
+          try {
+              ./windows/PackageSignedPreview.ps1 -BuildDirectory out/build/windows-msvc-x64 -StageDirectory out/stage/windows-msvc-x64 -OutputDirectory dist -QtArchives $notices -MakeNsis $compiler -PublisherPublicKeySha256 $env:PUBLISHER_PUBLIC_KEY_SHA256
+          } catch {
+              Write-Output "::error title=Sign and verify installer::$($_.Exception.Message)"
+              exit 1
+          }
+      - name: Run Windows tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'ctest.log'
+          ctest --preset windows-msvc-x64 --parallel 4 --repeat until-pass:2 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+              $lines = Select-String -Path $log -Pattern 'FAIL|did not|could not|error|timeout' | Select-Object -Last 25 -ExpandProperty Line
+              $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Windows tests::$message"
+              exit $code
+          }
       - name: Archive source
         shell: pwsh
         run: |
