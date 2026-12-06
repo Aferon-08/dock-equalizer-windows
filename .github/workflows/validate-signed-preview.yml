@@ -1,0 +1,123 @@
+name: Validate the signed Sekai Soundbar installer
+on:
+  push:
+    branches: [build/validate-v1.4.1-preview.1]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  BUILD_RUN: '47651960795'
+  ARTIFACT: SekaiSoundbar-v1.4.1-preview.1-signed
+  RELEASE_TAG: v1.4.1-preview.1
+
+jobs:
+  verify-migration:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: aa3340f137fc7fcf85f975493911cc871b7024d4
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          name: ${{ env.ARTIFACT }}
+          path: dist
+      - name: Check Windows and import the installer certificate
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Output "::notice title=Test runner::$($os.Caption), build $($os.BuildNumber), elevated=$isAdmin"
+          $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
+          $trust = Start-Process -FilePath $setup -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
+          if ($trust.ExitCode -ne 0) {
+              Write-Output "::error title=New publisher trust::The certificate import exited with code $($trust.ExitCode)."
+              exit 1
+          }
+      - name: Test clean installation and reinstall
+        shell: pwsh
+        run: |
+          $start = Get-Date
+          try {
+              ./windows/tests/PackagedSmokeTest.ps1 -Dist dist -ExpectNotificationIdentity
+          } catch {
+              $events = Get-WinEvent -FilterHashtable @{
+                  LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
+                  StartTime = $start
+                  Level = 2
+              } -MaxEvents 3 -ErrorAction SilentlyContinue
+              $message = (@($_.Exception.Message) + @($events | ForEach-Object Message)) -join "`n"
+              $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Signed installer test::$message"
+              exit 1
+          }
+      - name: Test the upgrade from the previous publisher
+        shell: pwsh
+        run: |
+          function Invoke-Checked([string] $Label, [string] $Program, [string] $Arguments) {
+              $process = Start-Process -FilePath $Program -ArgumentList $Arguments -Wait -PassThru
+              if ($process.ExitCode -ne 0) { throw "$Label exited with code $($process.ExitCode)." }
+          }
+          $start = Get-Date
+          try {
+              $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
+              $oldSetup = (Resolve-Path 'SekaiSoundbar-Windows11-x64-Setup.exe').Path
+              if ((Get-FileHash -LiteralPath $oldSetup -Algorithm SHA256).Hash -ne '58081b224a4e7ee68f4102f33c2f8e859bfca7fb7da1d2bba7570463aaa13d1f') {
+                  throw 'The archived 1.4.0 preview installer checksum is incorrect.'
+              }
+              Invoke-Checked 'Old publisher trust' $oldSetup '/SekaiTrustTestPublisher'
+              Invoke-Checked 'Install 1.4.0' $oldSetup '/S'
+              Invoke-Checked 'Upgrade to 1.4.1' $setup '/S'
+              $registration = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SekaiSoundbar'
+              $runtime = Join-Path $registration.InstallLocation $registration.RuntimeFolder
+              $app = Join-Path $runtime 'SekaiSoundbar.exe'
+              if ((Get-Content (Join-Path $runtime 'VERSION.txt')).Trim() -ne '1.4.1') {
+                  throw 'Upgrade from 1.4.0 did not install the new preview.'
+              }
+              Invoke-Checked 'Verify notification identity' $app '--check-notification-identity'
+              Invoke-Checked 'Clean up the verified installation' (Join-Path $registration.InstallLocation 'Uninstall.exe') '/S'
+          } catch {
+              $events = Get-WinEvent -FilterHashtable @{
+                  LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
+                  StartTime = $start
+                  Level = 2
+              } -MaxEvents 3 -ErrorAction SilentlyContinue
+              $message = (@($_.Exception.Message) + @($events | ForEach-Object Message)) -join "`n"
+              $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Migration from 1.4.0::$message"
+              exit 1
+          }
+  stage-draft:
+    needs: verify-migration
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          name: ${{ env.ARTIFACT }}
+          path: dist
+      - name: Attach the verified installer to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer=dist/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe
+          cp dist/SekaiSoundbar-Windows11-x64-Setup.exe "$installer"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
+            | jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft and .isPrerelease'
+          gh release upload "$RELEASE_TAG" "$installer" --repo "$GITHUB_REPOSITORY"
+          digest=$(sha256sum "$installer" | cut -d ' ' -f1)
+          release_api=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
+          gh api "$release_api" | jq -e --arg name "$(basename "$installer")" --arg digest "sha256:$digest" \
+            '.draft and .prerelease and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'
+          printf '::notice title=Verified installer SHA-256::%s\n' "$digest"
