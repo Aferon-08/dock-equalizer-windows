@@ -41,16 +41,29 @@ jobs:
       - name: Build and test
         shell: pwsh
         run: |
-          cmake --preset windows-msvc-x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build --preset windows-msvc-x64 --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Invoke-Checked([string] $Label, [string] $Program, [string[]] $Arguments) {
+              $log = Join-Path $env:RUNNER_TEMP "$Label.log"
+              & $Program @Arguments 2>&1 | Tee-Object -FilePath $log
+              $code = $LASTEXITCODE
+              if ($code -ne 0) {
+                  $details = @(Select-String -Path $log -Pattern 'error |failed|timeout|exception' | Select-Object -Last 14 -ExpandProperty Line)
+                  if (!$details) { $details = @(Get-Content $log -Tail 10) }
+                  $message = ($details -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                  Write-Output ('::error title={0} (exit {1})::{2}' -f $Label, $code, $message)
+                  exit $code
+              }
+          }
+          Invoke-Checked 'Configure' 'cmake' @('--preset', 'windows-msvc-x64', "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON")
+          Invoke-Checked 'Compile' 'cmake' @('--build', '--preset', 'windows-msvc-x64', '--parallel')
           $program = Resolve-Path out/build/windows-msvc-x64/Release/SekaiSoundbar.exe
           $probe = Start-Process $program.Path -ArgumentList '--check-notification-identity' -Wait -PassThru
-          if ($probe.ExitCode -ne 3) { throw "Unexpected startup probe exit code $($probe.ExitCode)" }
-          ctest --preset windows-msvc-x64 --parallel 4
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --install out/build/windows-msvc-x64 --config Release
+          if ($probe.ExitCode -ne 3) {
+              Write-Output "::error title=Startup probe::Expected no notification identity, exit code was $($probe.ExitCode)."
+              exit 1
+          }
+          Invoke-Checked 'CTest' 'ctest' @('--preset', 'windows-msvc-x64', '--parallel', '4')
+          Invoke-Checked 'Stage' 'cmake' @('--install', 'out/build/windows-msvc-x64', '--config', 'Release')
       - name: Make ZIP and installer
         shell: pwsh
         run: |
