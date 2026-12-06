@@ -68,12 +68,23 @@ jobs:
       - name: Compile the Windows app with notification identity
         shell: pwsh
         run: |
-          cmake --preset windows-msvc-x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON" "-DSOUNDBAR_NOTIFICATION_PUBLISHER=CN=Sekai Soundbar Test"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build --preset windows-msvc-x64 --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --install out/build/windows-msvc-x64 --config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Invoke-CMake([string] $Label, [string[]] $Arguments) {
+              $log = Join-Path $env:RUNNER_TEMP "$Label.log"
+              cmake @Arguments 2>&1 | Tee-Object -FilePath $log
+              $code = $LASTEXITCODE
+              if ($code -ne 0) {
+                  $context = Select-String -Path $log -Pattern 'error|failed' -Context 0,3 | Select-Object -Last 5
+                  $lines = @($context | ForEach-Object { $_.Line; $_.Context.PostContext })
+                  if (!$lines) { $lines = @(Get-Content $log -Tail 10) }
+                  $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                  Write-Output ('::error title={0} (exit {1})::{2}' -f $Label, $code, $message)
+                  exit $code
+              }
+          }
+          Invoke-CMake 'Configure' @('--preset', 'windows-msvc-x64', "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON", '-DSOUNDBAR_NOTIFICATION_PUBLISHER=CN=Sekai Soundbar Test')
+          Invoke-CMake 'Compile' @('--build', '--preset', 'windows-msvc-x64', '--parallel')
+          Invoke-CMake 'Stage' @('--install', 'out/build/windows-msvc-x64', '--config', 'Release')
       - name: Run Windows tests
         shell: pwsh
         run: |
