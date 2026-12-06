@@ -49,6 +49,15 @@ jobs:
               Write-Output '::error title=New publisher trust::The installer helper exited successfully but its signer is absent from Local Machine Trusted People.'
               exit 1
           }
+          $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
+          $match = "if (Test-Path -LiteralPath Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprint)) { exit 0 }; exit 1"
+          & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -Command $match
+          $powershellResult = $LASTEXITCODE
+          & $certutil -store TrustedPeople $certificate.Thumbprint
+          $certutilResult = $LASTEXITCODE
+          Write-Output "::notice title=Native certificate lookup::Windows PowerShell=$powershellResult, CertUtil=$certutilResult"
+          if ($certutilResult -ne 0) { exit 1 }
       - name: Test clean installation and reinstall
         shell: pwsh
         run: |
