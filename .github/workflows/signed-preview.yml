@@ -122,3 +122,27 @@ jobs:
           path: dist/*
           if-no-files-found: error
           compression-level: 0
+  stage-draft:
+    needs: signed-preview
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          path: dist
+      - name: Attach the verified installer to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer=dist/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
+            | jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and .isDraft and .isPrerelease'
+          gh release upload "$GITHUB_REF_NAME" "$installer" --repo "$GITHUB_REPOSITORY"
+          digest=$(sha256sum "$installer" | cut -d ' ' -f1)
+          release_api=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
+          gh api "$release_api" | jq -e --arg name "$(basename "$installer")" --arg digest "sha256:$digest" \
+            '.draft and .prerelease and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'
+          printf '::notice title=Verified installer SHA-256::%s\n' "$digest"
