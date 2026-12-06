@@ -1,7 +1,7 @@
 name: Sekai Soundbar signed preview
 on:
   push:
-    tags: [v1.4.1-preview.1]
+    branches: [release/v1.4.1-preview.1]
 
 permissions:
   contents: read
@@ -12,10 +12,38 @@ jobs:
     timeout-minutes: 45
     env:
       QT_VERSION: '6.8.2'
+      PUBLISHER_PUBLIC_KEY_SHA256: 'f0a063450aa4bf0a260281fcefdee3613a5f6d6fc60ca33569631c133cf0bcb6'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Confirm the signing secrets match the approved certificate
+        shell: pwsh
+        env:
+          SEKAI_PREVIEW_SIGNING_V2_PFX: ${{ secrets.SEKAI_PREVIEW_SIGNING_V2_PFX }}
+          SEKAI_PREVIEW_SIGNING_V2_PASSWORD: ${{ secrets.SEKAI_PREVIEW_SIGNING_V2_PASSWORD }}
+        run: |
+          if (!$env:SEKAI_PREVIEW_SIGNING_V2_PFX -or !$env:SEKAI_PREVIEW_SIGNING_V2_PASSWORD) {
+              Write-Output '::error::The PFX or password repository secret is missing.'
+              exit 1
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'publisher-preflight.pfx'
+          try {
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SEKAI_PREVIEW_SIGNING_V2_PFX))
+              $password = ConvertTo-SecureString $env:SEKAI_PREVIEW_SIGNING_V2_PASSWORD -AsPlainText -Force
+              $certificates = @( (Get-PfxData -FilePath $pfx -Password $password).EndEntityCertificates )
+              if ($certificates.Count -ne 1 -or $certificates[0].Subject -ne 'CN=Sekai Soundbar Test') {
+                  throw 'Expected a single Sekai Soundbar Test signing certificate.'
+              }
+              $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($certificates[0])
+              $pin = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($rsa.ExportSubjectPublicKeyInfo())).ToLowerInvariant()
+              if ($pin -ne $env:PUBLISHER_PUBLIC_KEY_SHA256) { throw 'The PFX contains a different signing certificate.' }
+          } catch {
+              Write-Output "::error title=Signing preflight::$($_.Exception.Message)"
+              exit 1
+          } finally {
+              if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -77,8 +105,7 @@ jobs:
         run: |
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           $notices = Join-Path $env:RUNNER_TEMP 'qt-sources'
-          $publisherPin = '43c68d64db9fd284763a4ede9dc2ed629998740df226a91d88f82cd8c8ec9813'
-          ./windows/PackageSignedPreview.ps1 -BuildDirectory out/build/windows-msvc-x64 -StageDirectory out/stage/windows-msvc-x64 -OutputDirectory dist -QtArchives $notices -MakeNsis $compiler -PublisherPublicKeySha256 $publisherPin
+          ./windows/PackageSignedPreview.ps1 -BuildDirectory out/build/windows-msvc-x64 -StageDirectory out/stage/windows-msvc-x64 -OutputDirectory dist -QtArchives $notices -MakeNsis $compiler -PublisherPublicKeySha256 $env:PUBLISHER_PUBLIC_KEY_SHA256
       - name: Test installation and the upgrade from the previous publisher
         shell: pwsh
         run: |
@@ -137,12 +164,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag=v1.4.1-preview.1
           installer=dist/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
-            | jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and .isDraft and .isPrerelease'
-          gh release upload "$GITHUB_REF_NAME" "$installer" --repo "$GITHUB_REPOSITORY"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
+            | jq -e --arg tag "$tag" '.tagName == $tag and .isDraft and .isPrerelease'
+          gh release upload "$tag" "$installer" --repo "$GITHUB_REPOSITORY"
           digest=$(sha256sum "$installer" | cut -d ' ' -f1)
-          release_api=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
+          release_api=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
           gh api "$release_api" | jq -e --arg name "$(basename "$installer")" --arg digest "sha256:$digest" \
             '.draft and .prerelease and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'
           printf '::notice title=Verified installer SHA-256::%s\n' "$digest"
