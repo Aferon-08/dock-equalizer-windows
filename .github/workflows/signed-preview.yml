@@ -145,41 +145,31 @@ jobs:
         with:
           name: SekaiSoundbar-v1.4.1-preview.1-signed
           path: dist
-      - name: Test installation and the upgrade from the previous publisher
+      - name: Test clean installation and reinstall
         shell: pwsh
         run: |
           trap {
-              Write-Output "::error title=Windows 11 installer verification::$($_.Exception.Message)"
+              $message = "$($_.Exception.Message)`n$($_.ScriptStackTrace)".Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Windows 11 installer verification::$message"
               exit 1
           }
-          function Invoke-Checked([string] $Program, [string] $Arguments) {
-              $process = Start-Process -FilePath $Program -ArgumentList $Arguments -Wait -PassThru
-              if ($process.ExitCode -ne 0) { throw "$Program $Arguments exited with code $($process.ExitCode)." }
-          }
           $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
-          Invoke-Checked $setup '/SekaiTrustTestPublisher'
-          $qtPath = $env:Path
-          try {
-              ./windows/tests/PackagedSmokeTest.ps1 -Dist dist -ExpectNotificationIdentity
-          } finally {
-              $env:Path = $qtPath
+          $untrusted = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($untrusted.ExitCode -ne 4) {
+              throw "The silent installer must reject an untrusted publisher, but returned $($untrusted.ExitCode)."
           }
-
-          $oldSetup = (Resolve-Path 'SekaiSoundbar-Windows11-x64-Setup.exe').Path
-          if ((Get-FileHash -LiteralPath $oldSetup -Algorithm SHA256).Hash -ne '58081b224a4e7ee68f4102f33c2f8e859bfca7fb7da1d2bba7570463aaa13d1f') {
-              throw 'The archived 1.4.0 preview installer checksum is incorrect.'
+          $trust = Start-Process $setup -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
+          if ($trust.ExitCode -ne 0) { throw "The certificate import exited with code $($trust.ExitCode)." }
+          ./windows/tests/PackagedSmokeTest.ps1 -Dist dist -ExpectNotificationIdentity
+      - name: Test the upgrade from the previous publisher
+        shell: powershell
+        run: |
+          trap {
+              $message = "$($_.Exception.Message)`n$($_.ScriptStackTrace)".Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Migration from 1.4.0::$message"
+              exit 1
           }
-          Invoke-Checked $oldSetup '/SekaiTrustTestPublisher'
-          Invoke-Checked $oldSetup '/S'
-          Invoke-Checked $setup '/S'
-          $registration = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SekaiSoundbar'
-          $runtime = Join-Path $registration.InstallLocation $registration.RuntimeFolder
-          $app = Join-Path $runtime 'SekaiSoundbar.exe'
-          if ((Get-Content (Join-Path $runtime 'VERSION.txt')).Trim() -ne '1.4.1') {
-              throw 'Upgrade from 1.4.0 did not install the new preview.'
-          }
-          Invoke-Checked $app '--check-notification-identity'
-          Invoke-Checked (Join-Path $registration.InstallLocation 'Uninstall.exe') '/S'
+          ./windows/tests/PreviewMigrationTest.ps1 -Setup dist/SekaiSoundbar-Windows11-x64-Setup.exe -PreviousSetup SekaiSoundbar-Windows11-x64-Setup.exe
   stage-draft:
     needs: verify-migration
     runs-on: ubuntu-latest
