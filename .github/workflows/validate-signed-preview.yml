@@ -43,21 +43,45 @@ jobs:
           $certificate = Join-Path $plugins 'SekaiSoundbar-Test-Publisher.cer'
           $msix = Join-Path $plugins 'notification-identity.msix'
           $script = (Get-Content -LiteralPath 'windows/installer.nsi' -Raw).Replace("`r`n", "`n")
+          $script = $script.Replace('SetCompressor /SOLID lzma', 'SetCompressor zlib')
           $script = $script.Replace("`nfailed:`n", @'
 
           failed:
               FileOpen $8 "$TEMP\sekai-setup-diagnostic.txt" a
+              FileSeek $8 0 END
               FileWrite $8 "Failed: $FileOperation / $FileError; reuse=$RuntimeReused; current=$RuntimeFolder; prior=$PreviousFolder$\r$\n"
               FileClose $8
 
           '@)
-          $script = $script.Replace('    Call CheckInstalledRuntime', @'
-              Call CheckInstalledRuntime
+          $script = $script.Replace('nsExec::Exec /TIMEOUT=90000', 'nsExec::ExecToStack /TIMEOUT=90000')
+          $script = $script.Replace("    Pop `$0`n    SetOutPath `"`$INSTDIR`"", @'
+              Pop $0
+              Pop $1
               FileOpen $8 "$TEMP\sekai-setup-diagnostic.txt" a
-              FileWrite $8 "Runtime verification: $0; reuse=$RuntimeReused; current=$RuntimeFolder; prior=$PreviousFolder$\r$\n"
+              FileSeek $8 0 END
+              FileWrite $8 "Runtime verification: $0; output: $1$\r$\n"
               FileClose $8
+              SetOutPath "$INSTDIR"
           '@)
           Set-Content -LiteralPath 'windows/installer.nsi' -Value $script -Encoding utf8NoBOM
+          @'
+          $ErrorActionPreference = 'Stop'
+          try {
+              $manifest = [IO.File]::ReadAllLines($env:SEKAI_RUNTIME_MANIFEST)
+              if (!$manifest.Count) { throw 'Empty manifest.' }
+              foreach ($line in $manifest) {
+                  if ($line -notmatch '\A([a-fA-F0-9]{64})  (.+)\z') { throw "Invalid manifest line: $line" }
+                  $expected = $Matches[1]
+                  $path = Join-Path $env:SEKAI_RUNTIME_DIR $Matches[2]
+                  $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+                  if ($actual -ne $expected) { throw "Hash mismatch for $path. Expected $expected, got $actual." }
+              }
+              exit 0
+          } catch {
+              Write-Output $_.Exception.Message
+              exit 1
+          }
+          '@ | Set-Content 'windows/VerifyRuntime.ps1' -Encoding utf8NoBOM
           python windows/package.py --stage (Join-Path $extract 'staging') --out dist --makensis $nsis --notification-package $msix --test-certificate $certificate
           if ($LASTEXITCODE -ne 0) { throw "Rebuild the patched setup wrapper: exit $LASTEXITCODE" }
       - name: Test Windows setup with and without the certificate
@@ -86,6 +110,12 @@ jobs:
               Set-Content $marker 'Runtime directory reused'
               $locked = [IO.File]::Open((Join-Path $app 'SekaiSoundbar.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
               try {
+                  $env:SEKAI_RUNTIME_SCRIPT = (Resolve-Path 'windows/VerifyRuntime.ps1').Path
+                  $env:SEKAI_RUNTIME_MANIFEST = Join-Path $app 'SHA256SUMS'
+                  $env:SEKAI_RUNTIME_DIR = $app
+                  $native = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                  $verification = (& $native -NoLogo -NoProfile -NonInteractive -Command '& ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SEKAI_RUNTIME_SCRIPT)))') -join ' '
+                  Write-Output "::notice title=Direct runtime verification::Exit $LASTEXITCODE. $verification"
                   Invoke-Setup 'Reinstall while the existing executable is locked'
               } finally {
                   $locked.Dispose()
@@ -109,20 +139,3 @@ jobs:
               Write-Output "::error title=Installer certificate and clean installation::$message"
               exit 1
           }
-  check-legacy:
-    runs-on: windows-11-arm
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 3fb6337af26ee449fdc2d26e8c1d9466986d1c24
-          persist-credentials: false
-      - name: Validate the published 1.4.0 setup on a fresh machine
-        shell: pwsh
-        run: |
-          $old = (Resolve-Path 'SekaiSoundbar-Windows11-x64-Setup.exe').Path
-          if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ne '58081b224a4e7ee68f4102f33c2f8e859bfca7fb7da1d2bba7570463aaa13d1f') { throw 'Unexpected 1.4.0 checksum.' }
-          $trust = Start-Process $old -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
-          $install = Start-Process $old -ArgumentList '/S' -Wait -PassThru
-          Write-Output "::notice title=Legacy 1.4.0 setup::Import returned $($trust.ExitCode) and installation returned $($install.ExitCode)."
-          exit $install.ExitCode
