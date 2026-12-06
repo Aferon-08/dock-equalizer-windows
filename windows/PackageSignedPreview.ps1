@@ -82,7 +82,12 @@ try {
 
     $installer = Join-Path $OutputDirectory 'SekaiSoundbar-Windows11-x64-Setup.exe'
     Invoke-Checked $signTool ($signArguments + $installer)
-    $updateTest = (Resolve-Path -LiteralPath (Join-Path $BuildDirectory 'windows\Release\soundbar_update_test.exe')).Path
+    $testList = & ctest --test-dir $BuildDirectory -C Release -R '^soundbar[.]updates$' --show-only=json-v1
+    if ($LASTEXITCODE -ne 0) { throw 'CTest could not locate the update test.' }
+    $updateTest = (($testList -join "`n") | ConvertFrom-Json).tests[0].command[0]
+    if (!$updateTest -or !(Test-Path -LiteralPath $updateTest -PathType Leaf)) {
+        throw 'The executable registered for the CTest update test was not built.'
+    }
     Invoke-Checked $updateTest @($installer)
     Get-FileHash -LiteralPath $installer -Algorithm SHA256
 } finally {
