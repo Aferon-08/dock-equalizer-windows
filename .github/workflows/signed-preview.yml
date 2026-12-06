@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   signed-preview:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 45
     env:
       QT_VERSION: '6.8.2'
@@ -74,7 +74,7 @@ jobs:
               cmake @Arguments 2>&1 | Tee-Object -FilePath $log
               $code = $LASTEXITCODE
               if ($code -ne 0) {
-                  $context = Select-String -Path $log -Pattern 'error|failed' -Context 0,3 | Select-Object -Last 5
+                  $context = Select-String -Path $log -Pattern 'error|failed' -Context 0,6 | Select-Object -Last 5
                   $lines = @($context | ForEach-Object { $_.Line; $_.Context.PostContext })
                   if (!$lines) { $lines = @(Get-Content $log -Tail 10) }
                   $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
@@ -117,6 +117,29 @@ jobs:
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           $notices = Join-Path $env:RUNNER_TEMP 'qt-sources'
           ./windows/PackageSignedPreview.ps1 -BuildDirectory out/build/windows-msvc-x64 -StageDirectory out/stage/windows-msvc-x64 -OutputDirectory dist -QtArchives $notices -MakeNsis $compiler -PublisherPublicKeySha256 $env:PUBLISHER_PUBLIC_KEY_SHA256
+      - name: Archive source
+        shell: pwsh
+        run: |
+          git archive --format=zip --prefix=SekaiSoundbar-source/ --output=dist/SekaiSoundbar-source.zip HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+  verify-migration:
+    needs: signed-preview
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          path: dist
       - name: Test installation and the upgrade from the previous publisher
         shell: pwsh
         run: |
@@ -148,20 +171,8 @@ jobs:
           }
           Invoke-Checked $app '--check-notification-identity'
           Invoke-Checked (Join-Path $registration.InstallLocation 'Uninstall.exe') '/S'
-      - name: Name release files
-        shell: pwsh
-        run: |
-          Rename-Item 'dist/SekaiSoundbar-Windows11-x64-Setup.exe' 'SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe'
-          git archive --format=zip --prefix=SekaiSoundbar-source/ --output=dist/SekaiSoundbar-source.zip HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SekaiSoundbar-v1.4.1-preview.1-signed
-          path: dist/*
-          if-no-files-found: error
-          compression-level: 0
   stage-draft:
-    needs: signed-preview
+    needs: verify-migration
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -177,6 +188,7 @@ jobs:
           set -euo pipefail
           tag=v1.4.1-preview.1
           installer=dist/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe
+          cp dist/SekaiSoundbar-Windows11-x64-Setup.exe "$installer"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
             | jq -e --arg tag "$tag" '.tagName == $tag and .isDraft and .isPrerelease'
           gh release upload "$tag" "$installer" --repo "$GITHUB_REPOSITORY"
