@@ -1,0 +1,124 @@
+name: Sekai Soundbar signed preview
+on:
+  push:
+    tags: [v1.4.1-preview.1]
+
+permissions:
+  contents: read
+
+jobs:
+  signed-preview:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      QT_VERSION: '6.8.2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtshadertools
+          cache: true
+      - name: Prepare bundled CPython
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'python-3.12.10.zip'
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg' -OutFile $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8') { throw 'CPython archive checksum mismatch' }
+          $runtime = Join-Path $env:RUNNER_TEMP 'cpython'
+          Expand-Archive $archive $runtime
+          "SOUNDBAR_PYTHON=$(Join-Path $runtime tools)" >> $env:GITHUB_ENV
+      - name: Compile the Windows app with notification identity
+        shell: pwsh
+        run: |
+          cmake --preset windows-msvc-x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON" "-DSOUNDBAR_NOTIFICATION_PUBLISHER=CN=Sekai Soundbar Test"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset windows-msvc-x64 --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install out/build/windows-msvc-x64 --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run Windows tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'ctest.log'
+          ctest --preset windows-msvc-x64 --parallel 4 --repeat until-pass:2 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+              $lines = Select-String -Path $log -Pattern 'FAIL|did not|could not|error|timeout' | Select-Object -Last 25 -ExpandProperty Line
+              $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Windows tests::$message"
+              exit $code
+          }
+      - name: Prepare installer tools
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.11 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $notices = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'qt-sources')
+          foreach ($module in 'qtbase', 'qtdeclarative', 'qtsvg') {
+              $name = "$module-$env:QT_VERSION.tar.gz"
+              Invoke-WebRequest "https://codeload.github.com/qt/$module/tar.gz/refs/tags/v$env:QT_VERSION" -OutFile (Join-Path $notices $name)
+          }
+      - name: Sign and verify installer
+        shell: pwsh
+        env:
+          SEKAI_PREVIEW_SIGNING_V2_PFX: ${{ secrets.SEKAI_PREVIEW_SIGNING_V2_PFX }}
+          SEKAI_PREVIEW_SIGNING_V2_PASSWORD: ${{ secrets.SEKAI_PREVIEW_SIGNING_V2_PASSWORD }}
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          $notices = Join-Path $env:RUNNER_TEMP 'qt-sources'
+          $publisherPin = '43c68d64db9fd284763a4ede9dc2ed629998740df226a91d88f82cd8c8ec9813'
+          ./windows/PackageSignedPreview.ps1 -BuildDirectory out/build/windows-msvc-x64 -StageDirectory out/stage/windows-msvc-x64 -OutputDirectory dist -QtArchives $notices -MakeNsis $compiler -PublisherPublicKeySha256 $publisherPin
+      - name: Test installation and the upgrade from the previous publisher
+        shell: pwsh
+        run: |
+          function Invoke-Checked([string] $Program, [string] $Arguments) {
+              $process = Start-Process -FilePath $Program -ArgumentList $Arguments -Wait -PassThru
+              if ($process.ExitCode -ne 0) { throw "$Program exited with code $($process.ExitCode)." }
+          }
+          $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
+          Invoke-Checked $setup '/SekaiTrustTestPublisher'
+          $qtPath = $env:Path
+          try {
+              ./windows/tests/PackagedSmokeTest.ps1 -Dist dist -ExpectNotificationIdentity
+          } finally {
+              $env:Path = $qtPath
+          }
+
+          $oldSetup = (Resolve-Path 'SekaiSoundbar-Windows11-x64-Setup.exe').Path
+          if ((Get-FileHash -LiteralPath $oldSetup -Algorithm SHA256).Hash -ne '58081b224a4e7ee68f4102f33c2f8e859bfca7fb7da1d2bba7570463aaa13d1f') {
+              throw 'The archived 1.4.0 preview installer checksum is incorrect.'
+          }
+          Invoke-Checked $oldSetup '/SekaiTrustTestPublisher'
+          Invoke-Checked $oldSetup '/S'
+          Invoke-Checked $setup '/S'
+          $registration = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SekaiSoundbar'
+          $runtime = Join-Path $registration.InstallLocation $registration.RuntimeFolder
+          $app = Join-Path $runtime 'SekaiSoundbar.exe'
+          if ((Get-Content (Join-Path $runtime 'VERSION.txt')).Trim() -ne '1.4.1') {
+              throw 'Upgrade from 1.4.0 did not install the new preview.'
+          }
+          Invoke-Checked $app '--check-notification-identity'
+          Invoke-Checked (Join-Path $registration.InstallLocation 'Uninstall.exe') '/S'
+      - name: Name release files
+        shell: pwsh
+        run: |
+          Rename-Item 'dist/SekaiSoundbar-Windows11-x64-Setup.exe' 'SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe'
+          git archive --format=zip --prefix=SekaiSoundbar-source/ --output=dist/SekaiSoundbar-source.zip HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0

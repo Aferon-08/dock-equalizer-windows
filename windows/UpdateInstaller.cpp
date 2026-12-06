@@ -21,7 +21,7 @@ bool matchesPublisher(PCCERT_CONTEXT certificate)
     if (!certificate)
         return false;
     // SHA-256 of the release publisher's DER SubjectPublicKeyInfo.
-    constexpr auto publisher = "09df8bfac9a5e66b935f2134eb337138b86b42d6aa2c85248e642c08ba213652";
+    constexpr auto publisher = "43c68d64db9fd284763a4ede9dc2ed629998740df226a91d88f82cd8c8ec9813";
     BYTE *encoded = nullptr;
     DWORD size = 0;
     if (!CryptEncodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
