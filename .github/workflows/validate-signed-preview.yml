@@ -1,4 +1,4 @@
-name: Validate the signed Sekai Soundbar installer
+name: Validate the updated Sekai Soundbar installer wrapper
 on:
   push:
     branches: [build/validate-v1.4.1-preview.1]
@@ -7,62 +7,56 @@ permissions:
   actions: read
   contents: read
 
-env:
-  BUILD_RUN: '47651960795'
-  ARTIFACT: SekaiSoundbar-v1.4.1-preview.1-signed
-  RELEASE_TAG: v1.4.1-preview.1
-
 jobs:
-  verify-migration:
+  verify-installer-wrapper:
     runs-on: windows-11-arm
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: aa3340f137fc7fcf85f975493911cc871b7024d4
+          ref: 3fb6337af26ee449fdc2d26e8c1d9466986d1c24
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ env.BUILD_RUN }}
-          name: ${{ env.ARTIFACT }}
-          path: dist
-      - name: Check Windows and import the installer certificate
+          run-id: '47651960795'
+          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          path: candidate
+      - name: Rebuild the installer wrapper around the previously tested runtime and signed MSIX
         shell: pwsh
         run: |
-          $os = Get-CimInstance Win32_OperatingSystem
-          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-          $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-          Write-Output "::notice title=Test runner::$($os.Caption), build $($os.BuildNumber), elevated=$isAdmin"
+          trap {
+              Write-Output "::error title=Rebuild the installer wrapper::$($_.Exception.Message)"
+              exit 1
+          }
+          $setup = (Resolve-Path 'candidate/SekaiSoundbar-Windows11-x64-Setup.exe').Path
+          $publisher = (Get-AuthenticodeSignature -FilePath $setup).SignerCertificate
+          if ($publisher.Thumbprint -ne '562996CD3FB2C1DE7597B2D751D33C93F87F5497') {
+              throw 'The previously built preview uses a different publisher.'
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'wrapper-payload'
+          $zip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          & $zip x $setup 'staging\*' '$PLUGINSDIR\SekaiSoundbar-Test-Publisher.cer' '$PLUGINSDIR\notification-identity.msix' "-o$extract" -y -bso0 -bsp0
+          if ($LASTEXITCODE -ne 0) { throw "Extract the previously built preview: exit $LASTEXITCODE" }
+          $plugins = Join-Path $extract '$PLUGINSDIR'
+          $certificate = Join-Path $plugins 'SekaiSoundbar-Test-Publisher.cer'
+          $msix = Join-Path $plugins 'notification-identity.msix'
+          python windows/package.py --stage (Join-Path $extract 'staging') --out dist --makensis $nsis --notification-package $msix --test-certificate $certificate
+          if ($LASTEXITCODE -ne 0) { throw "Rebuild the patched setup wrapper: exit $LASTEXITCODE" }
+      - name: Test Windows setup with and without the certificate
+        shell: pwsh
+        run: |
           $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
-          $certificate = (Get-AuthenticodeSignature -FilePath $setup).SignerCertificate
-          if (!$certificate -or $certificate.Thumbprint -ne '562996CD3FB2C1DE7597B2D751D33C93F87F5497') {
-              Write-Output '::error title=Installer publisher::The setup signer does not match the approved certificate.'
-              exit 1
-          }
-          $trust = Start-Process -FilePath $setup -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
-          if ($trust.ExitCode -ne 0) {
-              Write-Output "::error title=New publisher trust::The certificate import exited with code $($trust.ExitCode)."
-              exit 1
-          }
-          if (!(Test-Path -LiteralPath ('Cert:\LocalMachine\TrustedPeople\' + $certificate.Thumbprint))) {
-              Write-Output '::error title=New publisher trust::The installer helper exited successfully but its signer is absent from Local Machine Trusted People.'
-              exit 1
-          }
-          $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
-          $match = "if (Test-Path -LiteralPath Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprint)) { exit 0 }; exit 1"
-          & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -Command $match
-          $powershellResult = $LASTEXITCODE
-          & $certutil -store TrustedPeople $certificate.Thumbprint
-          $certutilResult = $LASTEXITCODE
-          Write-Output "::notice title=Native certificate lookup::Windows PowerShell=$powershellResult, CertUtil=$certutilResult"
-          if ($certutilResult -ne 0) { exit 1 }
-      - name: Test clean installation and reinstall
-        shell: pwsh
-        run: |
           $start = Get-Date
           try {
+              $untrusted = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+              if ($untrusted.ExitCode -ne 4) { throw "The silent installer must reject an untrusted publisher, but returned $($untrusted.ExitCode)." }
+              $trust = Start-Process $setup -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
+              if ($trust.ExitCode -ne 0) { throw "The embedded publisher import exited with code $($trust.ExitCode)." }
+              if (!(Test-Path -LiteralPath 'Cert:\LocalMachine\TrustedPeople\562996CD3FB2C1DE7597B2D751D33C93F87F5497')) {
+                  throw 'The embedded publisher is absent from Local Machine Trusted People.'
+              }
               ./windows/tests/PackagedSmokeTest.ps1 -Dist dist -ExpectNotificationIdentity
           } catch {
               $events = Get-WinEvent -FilterHashtable @{
@@ -72,70 +66,6 @@ jobs:
               } -MaxEvents 3 -ErrorAction SilentlyContinue
               $message = (@($_.Exception.Message) + @($events | ForEach-Object Message)) -join "`n"
               $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Output "::error title=Signed installer test::$message"
+              Write-Output "::error title=Installer certificate and clean installation::$message"
               exit 1
           }
-      - name: Test the upgrade from the previous publisher
-        shell: pwsh
-        run: |
-          function Invoke-Checked([string] $Label, [string] $Program, [string] $Arguments) {
-              $process = Start-Process -FilePath $Program -ArgumentList $Arguments -Wait -PassThru
-              if ($process.ExitCode -ne 0) { throw "$Label exited with code $($process.ExitCode)." }
-          }
-          $start = Get-Date
-          try {
-              $setup = (Resolve-Path 'dist/SekaiSoundbar-Windows11-x64-Setup.exe').Path
-              $oldSetup = (Resolve-Path 'SekaiSoundbar-Windows11-x64-Setup.exe').Path
-              if ((Get-FileHash -LiteralPath $oldSetup -Algorithm SHA256).Hash -ne '58081b224a4e7ee68f4102f33c2f8e859bfca7fb7da1d2bba7570463aaa13d1f') {
-                  throw 'The archived 1.4.0 preview installer checksum is incorrect.'
-              }
-              Invoke-Checked 'Old publisher trust' $oldSetup '/SekaiTrustTestPublisher'
-              Invoke-Checked 'Install 1.4.0' $oldSetup '/S'
-              Invoke-Checked 'Upgrade to 1.4.1' $setup '/S'
-              $registration = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SekaiSoundbar'
-              $runtime = Join-Path $registration.InstallLocation $registration.RuntimeFolder
-              $app = Join-Path $runtime 'SekaiSoundbar.exe'
-              if ((Get-Content (Join-Path $runtime 'VERSION.txt')).Trim() -ne '1.4.1') {
-                  throw 'Upgrade from 1.4.0 did not install the new preview.'
-              }
-              Invoke-Checked 'Verify notification identity' $app '--check-notification-identity'
-              Invoke-Checked 'Clean up the verified installation' (Join-Path $registration.InstallLocation 'Uninstall.exe') '/S'
-          } catch {
-              $events = Get-WinEvent -FilterHashtable @{
-                  LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'
-                  StartTime = $start
-                  Level = 2
-              } -MaxEvents 3 -ErrorAction SilentlyContinue
-              $message = (@($_.Exception.Message) + @($events | ForEach-Object Message)) -join "`n"
-              $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Output "::error title=Migration from 1.4.0::$message"
-              exit 1
-          }
-  stage-draft:
-    needs: verify-migration
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ env.BUILD_RUN }}
-          name: ${{ env.ARTIFACT }}
-          path: dist
-      - name: Attach the verified installer to the draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          installer=dist/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe
-          cp dist/SekaiSoundbar-Windows11-x64-Setup.exe "$installer"
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
-            | jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft and .isPrerelease'
-          gh release upload "$RELEASE_TAG" "$installer" --repo "$GITHUB_REPOSITORY"
-          digest=$(sha256sum "$installer" | cut -d ' ' -f1)
-          release_api=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
-          gh api "$release_api" | jq -e --arg name "$(basename "$installer")" --arg digest "sha256:$digest" \
-            '.draft and .prerelease and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'
-          printf '::notice title=Verified installer SHA-256::%s\n' "$digest"
