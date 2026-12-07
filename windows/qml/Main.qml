@@ -1190,6 +1190,11 @@ Window {
                     window.failSmoke("the LRC line has no estimated second word landing")
                     return
                 }
+                if (window.smokeImports && !(lyrics.highlight.length === 2
+                        && lyrics.highlight[0] > 0 && lyrics.highlight[0] < 1 && lyrics.highlight[1] === 0)) {
+                    window.failSmoke("the LRC line did not highlight its first word progressively")
+                    return
+                }
                 window.captureSmoke("expanded lyrics", function() {
                     if (window.smokeImports) {
                         demoMedia.artworkAccent = "#92bfff"
@@ -1228,12 +1233,17 @@ Window {
                 window.appearance.setArtworkColors(false)
                 demoMedia.togglePlaying()
                 demoPlayer.seek(1.25)
+                window.lyricsExpanded = false
                 window.smokePhase = 4
                 window.smokeStarted = Date.now()
-            } else if (window.smokePhase === 4 && wait >= 350) {
+            } else if (window.smokePhase === 4 && wait >= 700) {
                 const lyrics = JSON.parse(wings.lyricsView.diagnostics())
                 if (lyrics.playing || lyrics.position !== 1.25 || lyrics.text !== "Первая строка") {
                     window.failSmoke("paused rewind did not restore the first LRC line")
+                    return
+                }
+                if (lyrics.wide || !lyrics.lineVisible) {
+                    window.failSmoke("the compact player did not show the current lyric line")
                     return
                 }
                 if (!Qt.colorEqual(dockPalette.accent, "#96dcc0")) {

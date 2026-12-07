@@ -13,6 +13,7 @@
 #include <QUrlQuery>
 
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -518,8 +519,6 @@ void LyricsSearch::updateSelection()
     } else if (!m_manualChoice) {
         if (searching())
             m_status = QStringLiteral("Поиск лирики…");
-        else if (!m_matches.isEmpty())
-            m_status = QStringLiteral("Выберите версию лирики в меню дока");
         else if (m_answered)
             m_status = QStringLiteral("Синхронизированная лирика не найдена");
         else
@@ -559,43 +558,33 @@ int LyricsSearch::automaticMatch() const
     const auto title = normalized(m_queryTitle);
     const auto artist = normalized(m_queryArtist);
     const auto album = normalized(m_album);
-    if (title.isEmpty() || artist.isEmpty())
+    if (title.isEmpty())
         return -1;
-    QList<int> matches, albumMatches;
-    for (int i = 0; i < m_matches.size(); ++i) {
-        const auto &record = m_matches.at(i).record;
-        if (title != normalized(valueText(record, QStringLiteral("trackName")))
-                || artist != normalized(valueText(record, QStringLiteral("artistName")))
-                || (m_duration > 0 && record.value(QStringLiteral("duration")).toDouble() > 0
-                    && !sameDuration(m_duration, record.value(QStringLiteral("duration")).toDouble())))
-            continue;
-        matches.append(i);
-        if (!album.isEmpty() && album == normalized(valueText(record, QStringLiteral("albumName"))))
-            albumMatches.append(i);
-    }
-    const auto &best = albumMatches.isEmpty() ? matches : albumMatches;
+
+    static const QStringList sources{provider(Step::NetEaseLyrics), provider(Step::SimpLyrics),
+        provider(Step::Lrclib), provider(Step::LyricsPlus), provider(Step::BetterLyrics)};
     int selected = -1;
-    bool selectedHasWords = false;
-    for (const auto &name : {provider(Step::BetterLyrics), provider(Step::LyricsPlus),
-                            provider(Step::Lrclib), provider(Step::SimpLyrics), provider(Step::NetEaseLyrics)}) {
-        int candidate = -1;
-        for (const int index : best) {
-            const auto &record = m_matches.at(index).record;
-            if (record.value(QStringLiteral("source")) != name)
-                continue;
-            if (candidate >= 0 && record.value(QStringLiteral("syncedLyrics")) !=
-                    m_matches.at(candidate).record.value(QStringLiteral("syncedLyrics"))) {
-                candidate = -1;
-                break;
-            }
-            candidate = index;
-        }
-        if (candidate < 0)
+    std::tuple<bool, bool, bool, bool, double, qsizetype> bestRank{};
+    for (int i = 0; i < m_matches.size(); ++i) {
+        const auto &entry = m_matches.at(i);
+        const auto &record = entry.record;
+        const auto recordArtist = normalized(valueText(record, QStringLiteral("artistName")));
+        const double duration = record.value(QStringLiteral("duration")).toDouble();
+        const bool compareDuration = m_duration > 0 && duration > 0;
+        if (title != normalized(valueText(record, QStringLiteral("trackName")))
+                || (!artist.isEmpty() && !recordArtist.isEmpty() && artist != recordArtist)
+                || (compareDuration && !sameDuration(m_duration, duration)))
             continue;
-        const bool hasWords = m_matches.at(candidate).document.value(QStringLiteral("wordCount")).toInt() > 0;
-        if (selected < 0 || (hasWords && !selectedHasWords)) {
-            selected = candidate;
-            selectedHasWords = hasWords;
+
+        // Prefer matching metadata, then word timings and the closest verified length.
+        const auto rank = std::tuple{!artist.isEmpty() && artist == recordArtist,
+            !album.isEmpty() && album == normalized(valueText(record, QStringLiteral("albumName"))),
+            entry.document.value(QStringLiteral("wordCount")).toInt() > 0,
+            compareDuration, compareDuration ? -std::abs(m_duration - duration) : 0.0,
+            sources.indexOf(valueText(record, QStringLiteral("source")))};
+        if (selected < 0 || rank > bestRank) {
+            selected = i;
+            bestRank = rank;
         }
     }
     return selected;

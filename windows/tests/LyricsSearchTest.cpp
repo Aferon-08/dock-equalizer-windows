@@ -126,7 +126,9 @@ public:
                         rows = {record(2, title, 195, QStringLiteral("[00:01]Другая запись")), valid};
                     }
                     if (title == QStringLiteral("Две версии"))
-                        rows.append(record(3, title, 181, QStringLiteral("[00:01]Вторая версия")));
+                        rows = {record(3, title, 181, QStringLiteral("[00:01]Вторая версия")), valid};
+                    if (title == QStringLiteral("Пословная версия"))
+                        rows.append(record(5, title, 180, QStringLiteral("[00:01.00]<00:01.00>Два <00:02.00>слова<00:03.00>")));
                     if (title == QStringLiteral("Без тайминга"))
                         rows = {record(4, title, 180, QString())};
                     if (title == QStringLiteral("Ошибка") || title == QStringLiteral("Через NetEase"))
@@ -239,11 +241,11 @@ int main(int argc, char **argv)
         return 1;
 
     search.setTrack(QStringLiteral("session1:two"), QStringLiteral("Две версии"), artist, album, 180);
-    if (!expect(until([&] { return !search.searching(); }) && search.document().isEmpty()
-            && search.choices().size() == 2,
-            "Different versions with equally plausible metadata require selection")
-            || !expect(!search.choose(QStringLiteral("session1:one"), 1)
-                && search.choose(QStringLiteral("session1:two"), 1)
+    if (!expect(until([&] { return !search.searching(); }) && search.choices().size() == 2
+            && firstLine(search) == QStringLiteral("Текст Две версии"),
+            "Select the closest version automatically and keep both choices")
+            || !expect(!search.choose(QStringLiteral("session1:one"), 0)
+                && search.choose(QStringLiteral("session1:two"), 0)
                 && firstLine(search) == QStringLiteral("Вторая версия"),
                 "Selection must reject the previous track and apply the chosen version"))
         return 1;
@@ -258,6 +260,13 @@ int main(int argc, char **argv)
         return 1;
     offline.setTrack(QStringLiteral("session2:other"), QStringLiteral("Две версии"), artist, album, 220);
     if (!expect(!offline.searching() && offline.document().isEmpty(), "A different version must not reuse the cache"))
+        return 1;
+
+    search.setTrack(QStringLiteral("session1:words"), QStringLiteral("Пословная версия"), artist, album, 180);
+    if (!expect(until([&] { return !search.searching(); }) && search.choices().size() == 2
+            && firstLine(search) == QStringLiteral("Два слова")
+            && search.document().value(QStringLiteral("wordCount")).toInt() == 2,
+            "Prefer word timings when the same provider offers two versions"))
         return 1;
 
     search.setTrack(QStringLiteral("session1:slow"), QStringLiteral("Предыдущий трек"), artist, album, 180);

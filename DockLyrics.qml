@@ -391,6 +391,8 @@ Item {
         return { cover: cover.opacity, coverScale: coverMotion.edgeScale.width, volume: volume.opacity }
     }
     function diagnostics(): string {
+        const slot = reel.slotAt(reel.currentIndex)
+        const wordLine = slot?.item?.wordLine
         return JSON.stringify({ mode: root.mode, available: root.available, wide: root.wide,
             timingSource: root.importedTiming ? "imported" : root.hasTimingDocument ? "mixed" : "standard",
             timingWords: root.hasTimingDocument ? root.wordtimeResult.wordCount : 0,
@@ -399,6 +401,8 @@ Item {
             lyricsEnded: root.lyricsEnded, finale: root.finaleState.phase, playing: root.playing, content: root.available ? "lyrics" : root.emptyLabel, ambient: root.ambientLight, dismissed: root.dismissedUntilPlay, swipe: [root.swipeX, root.swipeY], swipeDirection: root.lastSwipeDirection, position: root.position, duration: root.duration, reportedDuration: root.reportedDuration, youtubeId: root.youtubeId, index: reel.currentIndex,
             text: reel.current.text, lineOnly: reel.current.lineOnly === true,
             wordSpans: (reel.current.wordSpans || []).length,
+            lineVisible: !!wordLine && wordLine.visible && lyricSheet.opacity * reel.opacity * slot.opacity > 0.001,
+            highlight: wordLine?.highlightProgress() ?? [],
             trackHeaderVisible: header.visible && header.opacity * titleMotion.alpha * titleMotion.entranceOpacity > 0.95,
             progressRenderer: progress.rendererName, progressSpectrum: progress.spectrumPeak,
             waiting: reel.waiting, waitProgress: reel.waitProgress, cursor: reel.cursor,
@@ -786,10 +790,9 @@ Item {
         transform: PlayerPart {
             id: sheetMotion
             part: lyricSheet
-            unfold: root.staggeredOpening ? Geometry.phase(root.wideReveal, 0.23, 1) : 1
             entranceSlot: Qt.point(0, 0.77); entranceDelay: 0.51
             entranceScale: Qt.size(0.15, 0.22)
-            pivot: Qt.point(lyricSheet.width / 2, lyricGlass.y + lyricGlass.height / 2)
+            pivot: Qt.point(lyricSheet.width / 2, reel.y + reel.height / 2)
             tuckedScale: Qt.size(0.087, 0.19)
             tuckDuration: 568
             returnDelay: 316; returnDuration: 680; spring: 1.3

@@ -65,6 +65,10 @@ Item {
         return word ? word.x + (word.width + gap) / 2 : 0
     }
 
+    function highlightProgress() {
+        return tokens.map((_, index) => words.itemAt(index)?.sung ?? 0)
+    }
+
     readonly property real activeCenter: {
         // Follow the actual flight, so panning a long line cannot pull the
         // point sideways with a second, unrelated easing animation.
@@ -84,8 +88,8 @@ Item {
                 id: word
                 required property int index
                 required property var modelData
-                readonly property var span: root.spans[index] || ({ from: 0, to: 1 })
-                readonly property real sung: root.lineOnly ? (root.singing ? 1 : 0) : LM.sung(span, root.time)
+                readonly property var span: root.spans[index]
+                readonly property real sung: span ? LM.sung(span, root.time) : (root.singing ? 1 : 0)
                 readonly property real hit: index === root.deformedWord ? root.wordImpact : 0
                 readonly property real gap: modelData.gap ? root.pixelSize * 0.28 : 0
                 width: glyph.implicitWidth + gap
