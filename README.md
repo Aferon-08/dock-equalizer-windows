@@ -1,15 +1,17 @@
-# Sekai Soundbar 1.3 для Windows 11
+# Sekai Soundbar 1.4.2 для Windows 11
 
-1. Скачайте установщик для Windows 11 x64. [Скачать 1.3](https://github.com/Aferon-08/dock-equalizer-windows/releases/download/v1.3.0/SekaiSoundbar-1.3-Windows11-x64-Setup.exe)
+1. Скачайте установщик для Windows 11 x64. [Скачать 1.4.2](https://github.com/Aferon-08/dock-equalizer-windows/releases/download/v1.4.2/SekaiSoundbar-1.4.2-Windows11-x64-Setup.exe)
 2. Если док уже запущен, закройте его через значок в области уведомлений Windows.
 3. Запустите установщик. При первой установке он может запросить права администратора, чтобы добавить встроенный сертификат Sekai Soundbar Test.
 4. После установки откройте **Sekai Soundbar** из меню **Пуск**.
 
-## Sekai Soundbar 1.4 Preview
+## Обновления
 
 В **Настройки → Обновления** можно выбрать «Релиз» или «Пре-релиз». Док проверяет выбранный канал при запуске. По умолчанию он устанавливает более свежую версию и открывается снова. С выключенной автоустановкой он показывает уведомление. Выход через трей закрывает и окно настроек.
 
-[Скачать 1.4 Preview для Windows 11 x64](https://github.com/Aferon-08/dock-equalizer-windows/releases/download/v1.4.0-preview/SekaiSoundbar-1.4.0-Windows11-x64-Preview-Setup.exe) · [Описание выпуска](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.4.0-preview)
+При переходе с 1.4.0 Preview один раз запустите установщик вручную и подтвердите добавление нового сертификата.
+
+[Описание выпуска 1.4.2](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.4.2) · [Предварительный выпуск 1.4.1 Preview.1](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.4.1-preview.1)
 
 ## Возможности дока
 
@@ -21,4 +23,4 @@
 
 Если вход в Discord зависает при выключенном INCY, выберите **Настройки → Discord → Соединение для входа → Прямое** и подключитесь снова.
 
-[Релиз 1.3](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.3.0) · [Выпуск 1.0](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.0.0) · [Исходный код и лицензия GPL-3.0](https://github.com/Aferon-08/dock-equalizer-windows/tree/v1.3.0)
+[Релиз 1.3](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.3.0) · [Выпуск 1.0](https://github.com/Aferon-08/dock-equalizer-windows/releases/tag/v1.0.0) · [Исходный код и лицензия GPL-3.0](https://github.com/Aferon-08/dock-equalizer-windows/tree/v1.4.2)
