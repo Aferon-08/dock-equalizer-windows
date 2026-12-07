@@ -1,13 +1,16 @@
-name: Sekai Soundbar signed preview
+name: Sekai Soundbar signed release
 on:
   push:
-    branches: [release/v1.4.1-preview.1]
+    branches: [release/v1.4.2]
 
 permissions:
   contents: read
 
+env:
+  RELEASE_VERSION: '1.4.2'
+
 jobs:
-  signed-preview:
+  signed-release:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -82,9 +85,12 @@ jobs:
                   exit $code
               }
           }
-          Invoke-CMake 'Configure' @('--preset', 'windows-msvc-x64', "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON", '-DSOUNDBAR_NOTIFICATION_PUBLISHER=CN=Sekai Soundbar Test')
+          Invoke-CMake 'Configure' @('--preset', 'windows-msvc-x64', "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DSOUNDBAR_ALIGNMENT_PYTHON=$env:SOUNDBAR_PYTHON", '-DSOUNDBAR_NOTIFICATION_PUBLISHER=CN=Sekai Soundbar Test', '-DSOUNDBAR_RELEASE_SUFFIX=')
           Invoke-CMake 'Compile' @('--build', '--preset', 'windows-msvc-x64', '--parallel')
           Invoke-CMake 'Stage' @('--install', 'out/build/windows-msvc-x64', '--config', 'Release')
+          if ((Get-Content out/stage/windows-msvc-x64/VERSION.txt).Trim() -ne $env:RELEASE_VERSION) {
+              throw 'The packaged app version does not match the release.'
+          }
       - name: Prepare installer tools
         shell: pwsh
         run: |
@@ -129,12 +135,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          name: SekaiSoundbar-v${{ env.RELEASE_VERSION }}-signed
           path: dist/*
           if-no-files-found: error
           compression-level: 0
   verify-migration:
-    needs: signed-preview
+    needs: signed-release
     runs-on: windows-11-arm
     timeout-minutes: 12
     steps:
@@ -143,7 +149,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          name: SekaiSoundbar-v${{ env.RELEASE_VERSION }}-signed
           path: dist
       - name: Test clean installation and reinstall
         shell: pwsh
@@ -161,7 +167,19 @@ jobs:
           $trust = Start-Process $setup -ArgumentList '/SekaiTrustTestPublisher' -Wait -PassThru
           if ($trust.ExitCode -ne 0) { throw "The certificate import exited with code $($trust.ExitCode)." }
           ./windows/tests/PackagedSmokeTest.ps1 -Dist dist -ExpectNotificationIdentity
-      - name: Test the upgrade from the previous publisher
+      - name: Test the upgrade from 1.4.1 Preview.1
+        shell: powershell
+        run: |
+          trap {
+              $message = "$($_.Exception.Message)`n$($_.ScriptStackTrace)".Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Migration from 1.4.1 Preview.1::$message"
+              exit 1
+          }
+          $previous = Join-Path $env:RUNNER_TEMP 'SekaiSoundbar-1.4.1-Preview-Setup.exe'
+          Invoke-WebRequest -UseBasicParsing 'https://github.com/Aferon-08/dock-equalizer-windows/releases/download/v1.4.1-preview.1/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe' -OutFile $previous
+          ./windows/tests/PreviewMigrationTest.ps1 -Setup dist/SekaiSoundbar-Windows11-x64-Setup.exe -Version $env:RELEASE_VERSION `
+              -PreviousSetup $previous -PreviousVersion '1.4.1' -PreviousSha256 '8996824c731d268532bf68115fb83dc69b472002d853993f47a38907c156da91'
+      - name: Test the upgrade from 1.4.0 Preview with the previous publisher
         shell: powershell
         run: |
           trap {
@@ -169,7 +187,9 @@ jobs:
               Write-Output "::error title=Migration from 1.4.0::$message"
               exit 1
           }
-          ./windows/tests/PreviewMigrationTest.ps1 -Setup dist/SekaiSoundbar-Windows11-x64-Setup.exe -PreviousSetup SekaiSoundbar-Windows11-x64-Setup.exe
+          ./windows/tests/PreviewMigrationTest.ps1 -Setup dist/SekaiSoundbar-Windows11-x64-Setup.exe -Version $env:RELEASE_VERSION `
+              -PreviousSetup SekaiSoundbar-Windows11-x64-Setup.exe -PreviousVersion '1.4.0' `
+              -PreviousSha256 '58081b224a4e7ee68f4102f33c2f8e859bfca7fb7da1d2bba7570463aaa13d1f' -RestorePreviousInstall
   stage-draft:
     needs: verify-migration
     runs-on: ubuntu-latest
@@ -178,21 +198,22 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: SekaiSoundbar-v1.4.1-preview.1-signed
+          name: SekaiSoundbar-v${{ env.RELEASE_VERSION }}-signed
           path: dist
       - name: Attach the verified installer to the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=v1.4.1-preview.1
-          installer=dist/SekaiSoundbar-1.4.1-Windows11-x64-Preview-Setup.exe
+          tag="v$RELEASE_VERSION"
+          installer="dist/SekaiSoundbar-$RELEASE_VERSION-Windows11-x64-Setup.exe"
           cp dist/SekaiSoundbar-Windows11-x64-Setup.exe "$installer"
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
-            | jq -e --arg tag "$tag" '.tagName == $tag and .isDraft and .isPrerelease'
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,targetCommitish \
+            | jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" \
+                '.tagName == $tag and .targetCommitish == $commit and .isDraft and (.isPrerelease | not)'
           gh release upload "$tag" "$installer" --repo "$GITHUB_REPOSITORY"
           digest=$(sha256sum "$installer" | cut -d ' ' -f1)
           release_api=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
           gh api "$release_api" | jq -e --arg name "$(basename "$installer")" --arg digest "sha256:$digest" \
-            '.draft and .prerelease and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'
+            '.draft and (.prerelease | not) and any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")'
           printf '::notice title=Verified installer SHA-256::%s\n' "$digest"
